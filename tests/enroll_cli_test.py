@@ -132,6 +132,21 @@ def test_the_login_timeout_is_handed_on(fake_idp_enroll, tmp_path):
     assert kwargs["timeout"] == 12.5
 
 
+def test_a_timeout_of_0_waits_for_ever(fake_idp_enroll, tmp_path):
+    cli.main(["enroll", "--controller", "https://ctrl", "--mode", "token", "--idp", "signer", "--timeout", "0",
+              "-i", str(tmp_path / "identity.json")])
+
+    [(_, kwargs)] = fake_idp_enroll
+    assert kwargs["timeout"] is None
+
+
+@pytest.mark.parametrize("timeout", ["-1", "-0.5", "nan"])
+def test_a_timeout_is_not_negative(timeout, capsys):
+    err = usage_error(["enroll", "--controller", "https://ctrl", "--mode", "token", "--idp", "signer",
+                       "--timeout", timeout, "-i", "identity.json"], capsys)
+    assert "--timeout" in err
+
+
 def test_the_login_url_is_told_to_the_user_on_stderr(monkeypatch, capsys, tmp_path):
     def enroll_with_idp(controller, mode, idp, on_login_url, **kwargs):
         on_login_url("https://idp.example.com/authorize?client_id=x")

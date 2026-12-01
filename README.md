@@ -141,7 +141,8 @@ ztx.wait_for_auth()
 ```
 
 Without a token, pass the name of the signer (or nothing, for the first signer that offers the mode) and say what to
-do with the login url. The enrollment then waits for the user to log in:
+do with the login url. The enrollment then waits for the user to log in, for `timeout` seconds (300 by default, `None`
+waits for ever):
 
 ```python
 identity = openziti.enroll_with_idp(controller_url, openziti.EnrollMode.TOKEN, 'my-signer',
@@ -149,7 +150,7 @@ identity = openziti.enroll_with_idp(controller_url, openziti.EnrollMode.TOKEN, '
 ```
 
 The same from the command line. `--mode` is `none`, `cert` or `token`; `--idp` is a token or a signer name (a signer
-name prints the url to open and waits for the login):
+name prints the url to open and waits for the login, `--timeout` seconds, 300 by default, `0` for ever):
 
 ```shell
 python -m openziti enroll --jwt enrollment-token.jwt --identity identity.json

@@ -59,6 +59,19 @@ def test_enroll_with_idp_requires_a_string_idp(idp):
         openziti.enroll_with_idp(CONTROLLER, EnrollMode.TOKEN, idp)
 
 
+@pytest.mark.parametrize("timeout", [0, 0.0, -1, -0.5, float("-inf"), float("nan")])
+def test_enroll_with_idp_requires_a_timeout_of_more_than_nothing(timeout):
+    """Not 0: the native library reads that as "for ever", and a negative one as no time at all."""
+    with pytest.raises(ValueError, match="timeout"):
+        openziti.enroll_with_idp(CONTROLLER, EnrollMode.TOKEN, "token", timeout=timeout)
+
+
+@pytest.mark.parametrize("timeout", ["5", b"5", [5]])
+def test_enroll_with_idp_requires_a_number_for_a_timeout(timeout):
+    with pytest.raises(TypeError, match="timeout"):
+        openziti.enroll_with_idp(CONTROLLER, EnrollMode.TOKEN, "token", timeout=timeout)
+
+
 def test_enroll_with_idp_accepts_a_mode_as_a_number_and_no_idp_for_mode_none():
     # a refused connection is the native library's answer: the arguments got that far
     with pytest.raises(RuntimeError):

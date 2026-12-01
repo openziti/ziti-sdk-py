@@ -50,8 +50,15 @@ def events(monkeypatch):
 
     monkeypatch.setattr(zitilib, "_enroll_with_idp", lambda *args: EXTERNAL_LOGIN_REQUIRED)
     monkeypatch.setattr(zitilib, "_enroll_login_url", lambda handle: LOGIN_URL)
-    monkeypatch.setattr(zitilib, "_enroll_continue",
-                        lambda *args: events.append("continue") or events.continue_result)
+
+    def enroll_continue(handle, timeout_ms, *outputs):
+        """What the native call does: it blocks for the time it was given, and then it times out."""
+        events.append("continue")
+        if events.continue_result == TIMEOUT:
+            time.sleep(timeout_ms / 1000)
+        return events.continue_result
+
+    monkeypatch.setattr(zitilib, "_enroll_continue", enroll_continue)
     monkeypatch.setattr(zitilib, "_enroll_cancel", lambda handle: events.append("cancel") or 0)
     monkeypatch.setattr(zitilib, "_wait_for_login_port_to_free", lambda: events.append("wait"))
     return events
@@ -65,7 +72,8 @@ def test_a_timeout_cancels_the_enrollment_and_waits_for_the_login_port(events):
     with pytest.raises(TimeoutError):
         enroll(on_login_url=lambda url: None, timeout=0.01)
 
-    assert events == ["continue", "cancel", "wait"]
+    assert events[-2:] == ["cancel", "wait"]
+    assert set(events[:-2]) == {"continue"}  # it waited, and the wait timed out
 
 
 def test_a_failing_on_login_url_cancels_the_enrollment_and_waits_for_the_login_port(events):

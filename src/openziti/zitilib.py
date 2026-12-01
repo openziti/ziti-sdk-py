@@ -17,6 +17,7 @@
 import ctypes
 import enum
 import errno
+import math
 import os
 import platform
 import socket
@@ -448,6 +449,9 @@ class EnrollMode(enum.IntEnum):
 _ZITI_TIMEOUT = -20
 _EXTERNAL_LOGIN_REQUIRED = -39
 
+# ``Ziti_enroll_continue`` takes its timeout as a C int of milliseconds, where 0 is for ever
+_MAX_WAIT_MS = 2 ** 31 - 1
+
 # the redirect uri of a login with an external provider is always localhost:20314 (``auth_cb_port`` in ziti-sdk-c)
 _LOGIN_PORT = 20314
 
@@ -483,6 +487,17 @@ def _wait_for_login_port_to_free(timeout: float = 3.0) -> None:
         time.sleep(0.05)
 
 
+def _check_timeout(timeout: float | None) -> float | None:
+    """The seconds to wait for a login, or ``None`` for ever: ``timeout`` as it is, or ``None`` for infinity."""
+    if timeout is None:
+        return None
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
+        raise TypeError("timeout must be a number of seconds, or None to wait for ever")
+    if not timeout > 0:  # also a NaN
+        raise ValueError("timeout must be more than 0 seconds (None waits for ever)")
+    return None if math.isinf(timeout) else timeout
+
+
 def _identity_json(id_json: ctypes.c_char_p) -> str:
     """The identity json the native library handed out, which the caller has to free."""
     try:
@@ -509,9 +524,11 @@ def enroll_with_idp(controller: str, mode: EnrollMode | int, idp: str | None = N
         signer. The enrollment then waits for the user to finish the login (the SDK listens for its redirect on
         a fixed local port, so one login can be pending at a time). Without it, an enrollment that needs a
         login fails.
-    :param timeout: how long to wait for the login in seconds, ``None`` to wait for ever
+    :param timeout: how long to wait for the login in seconds (more than 0), ``None`` or infinity to wait for ever
     :return: string containing the Ziti Identity in JSON format. Enrolled to a token, it has no cert or key:
         load it, and then ``ZitiContext.login_with_token()`` or ``ZitiContext.login_external()``.
+    :raises TypeError: an argument is of the wrong type
+    :raises ValueError: ``controller`` is empty, ``mode`` is not one of :class:`EnrollMode`, or ``timeout`` is 0 or less
     :raises TimeoutError: the user did not log in within ``timeout``
     :raises RuntimeError: the enrollment failed, or it needs a login and there is no ``on_login_url``
     """
@@ -522,6 +539,7 @@ def enroll_with_idp(controller: str, mode: EnrollMode | int, idp: str | None = N
     mode = EnrollMode(mode)
     if idp is not None and not isinstance(idp, str):
         raise TypeError("idp must be a string or None")
+    timeout = _check_timeout(timeout)
     init()
 
     pending = ctypes.c_uint32()
@@ -554,10 +572,19 @@ def _finish_enroll_login(pending: int, on_login_url, timeout) -> str:
 
         id_json = ctypes.c_char_p()
         id_json_len = ctypes.c_ulong()
-        wait_ms = 0 if timeout is None else max(1, int(timeout * 1000))  # 0 is for ever
-        retcode = _enroll_continue(pending, wait_ms, ctypes.byref(id_json), ctypes.byref(id_json_len))
-        if retcode == _ZITI_TIMEOUT:
-            raise TimeoutError(f"the login was not completed within {timeout}s")
+        deadline = None if timeout is None else time.monotonic() + timeout
+        while True:
+            if deadline is None:
+                wait_ms = 0  # for ever
+            else:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    raise TimeoutError(f"the login was not completed within {timeout}s")
+                # at least a millisecond, which is not "for ever"; at most what a C int holds, and then again
+                wait_ms = min(max(1, math.ceil(left * 1000)), _MAX_WAIT_MS)
+            retcode = _enroll_continue(pending, wait_ms, ctypes.byref(id_json), ctypes.byref(id_json_len))
+            if retcode != _ZITI_TIMEOUT:
+                break  # the enrollment is over, one way or the other
         over = True
         if retcode != 0:
             raise RuntimeError(errorstr(retcode))

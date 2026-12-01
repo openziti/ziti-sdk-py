@@ -30,6 +30,8 @@ def check_enroll_args(args):
         fail('--controller needs --mode')
     if args.mode == 'none' and args.idp is not None:
         fail('--idp is not used with --mode none')
+    if args.timeout is not None and not args.timeout >= 0:  # also a NaN
+        fail('--timeout must be 0 (to wait for ever) or more seconds')
     for option, value in (('--key', args.key), ('--cert', args.cert)):
         if value is not None:
             fail(f'{option} goes with --jwt, not with --controller')
@@ -51,8 +53,8 @@ def do_enroll(args):
             id_file.write(bytes(id_json, 'utf-8'))
         return
 
-    # without --timeout the login waits as long as the SDK's default
-    timeout = {} if args.timeout is None else {'timeout': args.timeout}
+    # without --timeout the login waits as long as the SDK's default; 0 is for ever, which the SDK knows as None
+    timeout = {} if args.timeout is None else {'timeout': args.timeout or None}
     try:
         id_json = zitilib.enroll_with_idp(args.controller, zitilib.EnrollMode[args.mode.upper()], args.idp,
                                           on_login_url=print_login_url, **timeout)
@@ -101,7 +103,8 @@ def build_parser():
                                           'log in with in a browser. Without it, the first signer that offers '
                                           'the mode')
     enroll_cmd.add_argument('--timeout', type=float,
-                            help='how long to wait for the login in a browser, in seconds (default: 300)')
+                            help='how long to wait for the login in a browser, in seconds (default: 300, '
+                                 '0 waits for ever)')
     enroll_cmd.set_defaults(func=do_enroll, enroll_parser=enroll_cmd)
 
     version_cmd = subcommands.add_parser('version', help='show version')
