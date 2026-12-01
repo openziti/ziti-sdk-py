@@ -21,6 +21,7 @@ controller run the command as the user does, against the quickstart controller a
 """
 
 import json
+import os
 import queue
 import re
 import signal
@@ -148,6 +149,54 @@ def test_a_timeout_is_not_negative(timeout, capsys):
     assert "--timeout" in err
 
 
+def idp_handed_on(value, calls, tmp_path):
+    """Run ``--idp value`` against the fake ``enroll_with_idp`` and return the ``idp`` that it got."""
+    cli.main(["enroll", "--controller", "https://ctrl", "--mode", "token", "--idp", value,
+              "-i", str(tmp_path / "identity.json")])
+    [(args, _)] = calls
+    return args[2]
+
+
+def test_idp_is_read_from_the_file_it_names(fake_idp_enroll, tmp_path):
+    """So that a token need not be on the command line, where ``ps`` shows it."""
+    token_file = tmp_path / "token"
+    token_file.write_text("a-token\n")  # ``echo`` and the editors end the line, which the controller would not take
+
+    assert idp_handed_on(str(token_file), fake_idp_enroll, tmp_path) == "a-token"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="no named pipes")
+def test_idp_is_read_from_a_pipe(fake_idp_enroll, tmp_path):
+    """What ``--idp <(printf %s "$TOKEN")`` is: the shell hands over ``/dev/fd/N``, which is not a regular file."""
+    pipe = tmp_path / "token.pipe"
+    os.mkfifo(pipe)
+    writer = threading.Thread(target=lambda: pipe.write_text("a-token"), daemon=True)  # blocks until it is read
+    writer.start()
+
+    assert idp_handed_on(str(pipe), fake_idp_enroll, tmp_path) == "a-token"
+    writer.join(10)
+
+
+@pytest.mark.parametrize("value", ["my-signer", "a.b." + "c" * 5000])  # a signer's name; a token is no file name
+def test_idp_that_names_no_file_is_a_token_or_a_signer_as_it_is(value, fake_idp_enroll, tmp_path):
+    assert idp_handed_on(value, fake_idp_enroll, tmp_path) == value
+
+
+def test_idp_that_names_a_directory_is_not_read(fake_idp_enroll, tmp_path):
+    assert idp_handed_on(str(tmp_path), fake_idp_enroll, tmp_path) == str(tmp_path)
+
+
+@pytest.mark.parametrize("content", [b"", b" \n", b"\xff\xfe\x00"], ids=["empty", "blank", "not text"])
+def test_idp_file_without_a_token_is_a_usage_error(content, tmp_path, capsys):
+    token_file = tmp_path / "token"
+    token_file.write_bytes(content)
+
+    err = usage_error(["enroll", "--controller", "https://ctrl", "--mode", "token", "--idp", str(token_file),
+                       "-i", "identity.json"], capsys)
+
+    assert "--idp" in err and str(token_file) in err
+
+
 def test_the_login_url_is_told_to_the_user_on_stderr(monkeypatch, capsys, tmp_path):
     def enroll_with_idp(controller, mode, idp, on_login_url, **kwargs):
         on_login_url("https://idp.example.com/authorize?client_id=x")
@@ -240,6 +289,20 @@ def test_enroll_to_token_with_a_token_then_log_in(network_jwt, idp, idp_signer, 
     ztx.login_with_token(token_of(idp, idp_user))
     rc = wait_for_auth(ztx, 30)
     assert rc == 0, openziti.strerror(rc)
+
+
+@needs_ziti2
+def test_enroll_to_token_with_a_token_in_a_file(network_jwt, idp, idp_signer, idp_user, enroll_mode, tmp_path):
+    enroll_mode("token")
+    out, token_file = tmp_path / "identity.json", tmp_path / "token"
+    token_file.write_text(token_of(idp, idp_user) + "\n")
+
+    done = subprocess.run(openziti_enroll("--controller", network_jwt, "--mode", "token", "--idp", str(token_file),
+                                          "-i", str(out)), capture_output=True, text=True, timeout=60)
+
+    assert done.returncode == 0, done.stderr
+    assert len(identities_of(idp_user)) == 1
+    assert not json.loads(out.read_text())["id"].get("cert")
 
 
 @needs_ziti2

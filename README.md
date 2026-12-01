@@ -150,13 +150,20 @@ identity = openziti.enroll_with_idp(controller_url, openziti.EnrollMode.TOKEN, '
 ```
 
 The same from the command line. `--mode` is `none`, `cert` or `token`; `--idp` is a token or a signer name (a signer
-name prints the url to open and waits for the login, `--timeout` seconds, 300 by default, `0` for ever):
+name prints the url to open and waits for the login, `--timeout` seconds, 300 by default, `0` for ever), or the name of
+a file that has either:
 
 ```shell
 python -m openziti enroll --jwt enrollment-token.jwt --identity identity.json
-python -m openziti enroll --controller "$NETWORK_JWT" --mode token --idp "$TOKEN" --identity identity.json
+python -m openziti enroll --controller "$NETWORK_JWT" --mode token --idp token.txt --identity identity.json
+python -m openziti enroll --controller "$NETWORK_JWT" --mode token --idp <(printf %s "$TOKEN") --identity identity.json
 python -m openziti enroll --controller https://ctrl.example.com:1280 --mode cert --idp my-signer --identity identity.json
 ```
+
+Give a token as a file, as above, and not as `--idp "$TOKEN"`: the process list (`ps`) shows the command line of a
+running command to the other users of the machine. `<(...)` is bash and zsh: the shell hands the output of `printf` over
+as a file, so the token is neither on the command line nor in a file on disk. A value that names a file is read as one,
+so a signer that is named like a file in the current directory cannot be given.
 
 ## Examples
 
