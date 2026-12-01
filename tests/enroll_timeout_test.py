@@ -14,10 +14,12 @@
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
 
-"""How long ``enroll_with_idp`` asks the native library to wait for a login.
+"""How long ``enroll_with_idp`` asks the native library to wait for a login, and when it comes back.
 
-``Ziti_enroll_continue`` takes milliseconds in a C ``int``: 0 means "for ever", and a value past ``INT_MAX``
-wraps to a negative one. The native calls are replaced, and so is the clock of ``zitilib``, which the fake
+A signal reaches Python only when a native call returns, and ``Ziti_enroll_continue`` blocks in a condition variable
+until its time is up: so the wait is made of short calls, and Ctrl-C goes through between them. The timeout is
+kept in Python, which also keeps it clear of the native call's ``int`` of milliseconds, where 0 is "for ever" and a
+larger number wraps negative. The native calls are replaced, and so is the clock of ``zitilib``, which the fake
 ``Ziti_enroll_continue`` advances by what it was asked to wait, so that a wait of days takes no time.
 """
 
@@ -30,7 +32,7 @@ from openziti import EnrollMode, zitilib
 TIMEOUT = -20
 INVALID_STATE = -22
 EXTERNAL_LOGIN_REQUIRED = -39
-INT_MAX = 2 ** 31 - 1
+SLICE_MS = 250  # the longest a native call may take: Ctrl-C waits for it
 DAY = 24 * 3600
 
 
@@ -73,9 +75,17 @@ def enroll(timeout):
 
 def test_a_timeout_is_handed_on_in_milliseconds(waits):
     with pytest.raises(TimeoutError):
-        enroll(2.5)
+        enroll(0.125)
 
-    assert waits == [2500]
+    assert waits == [125]
+    assert waits.cancelled
+
+
+def test_a_wait_is_made_of_short_calls_and_the_last_one_is_what_is_left(waits):
+    with pytest.raises(TimeoutError):
+        enroll(0.625)
+
+    assert waits == [SLICE_MS, SLICE_MS, 125]
     assert waits.cancelled
 
 
@@ -88,21 +98,40 @@ def test_a_timeout_of_less_than_a_millisecond_is_still_a_wait(waits):
 
 
 @pytest.mark.parametrize("timeout", [None, float("inf")])
-def test_no_timeout_waits_for_ever(waits, timeout):
-    waits.timeouts = 0  # the fake ends the wait with an error, and nothing else ends it
+def test_no_timeout_waits_for_ever_in_short_calls(waits, timeout):
+    waits.timeouts = 3  # the fake ends the wait with an error, and nothing else ends it
 
     with pytest.raises(RuntimeError):
         enroll(timeout)
 
-    assert waits == [0]
+    assert waits == [SLICE_MS] * 4  # not 0, which is for ever in one call that nothing can interrupt
 
 
-def test_a_timeout_that_does_not_fit_a_c_int_is_waited_for_in_parts(waits):
-    with pytest.raises(TimeoutError):
+def test_a_long_timeout_is_waited_for_in_short_calls(waits):
+    """40 days do not fit the native call's int of milliseconds, and are a lot more than a call may take."""
+    waits.timeouts = 5
+
+    with pytest.raises(RuntimeError):
         enroll(40 * DAY)
 
-    assert all(0 < ms <= INT_MAX for ms in waits), waits
-    assert 40 * DAY * 1000 <= sum(waits) <= 40 * DAY * 1000 + len(waits)  # each part is rounded up to a millisecond
+    assert waits == [SLICE_MS] * 6
+
+
+@pytest.mark.parametrize("timeout", [None, 300])
+def test_ctrl_c_between_two_calls_cancels_the_enrollment(waits, monkeypatch, timeout):
+    """What the signal does when the native call it interrupted returns: Python raises ``KeyboardInterrupt``."""
+    def enroll_continue(handle, timeout_ms, *outputs):
+        waits.append(timeout_ms)
+        if len(waits) == 3:
+            raise KeyboardInterrupt
+        return TIMEOUT
+
+    monkeypatch.setattr(zitilib, "_enroll_continue", enroll_continue)
+
+    with pytest.raises(KeyboardInterrupt):
+        enroll(timeout)
+
+    assert waits == [SLICE_MS] * 3
     assert waits.cancelled
 
 

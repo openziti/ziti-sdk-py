@@ -23,6 +23,7 @@ controller run the command as the user does, against the quickstart controller a
 import json
 import queue
 import re
+import signal
 import subprocess
 import sys
 import threading
@@ -291,6 +292,42 @@ def test_enroll_with_a_signer_prints_the_login_url_and_waits_for_the_login(netwo
         proc.stderr.close()
     assert len(identities_of(idp_user)) == 1
     assert json.loads(out.read_text())["id"].get("ca")
+
+
+@needs_ziti2
+@pytest.mark.skipif(sys.platform == "win32", reason="there is no SIGINT to send to a process on Windows")
+def test_ctrl_c_ends_the_wait_for_a_login_and_the_next_enrollment_can_log_in(
+        network_jwt, idp, idp_signer, idp_user, enroll_mode, tmp_path):
+    enroll_mode("token")
+    out = tmp_path / "identity.json"
+    proc = subprocess.Popen(openziti_enroll("--controller", network_jwt, "--mode", "token", "--idp", idp_signer,
+                                            "--timeout", "0", "-i", str(out)),  # 0 waits for ever
+                            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+    try:
+        login_url_of(stderr_lines(proc))
+
+        proc.send_signal(signal.SIGINT)
+
+        assert proc.wait(timeout=10) == -signal.SIGINT  # the wait did not go on for ever
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        proc.stderr.close()
+    assert not out.exists()
+
+    # the pending enrollment went with it: the next one gets the login port and the login goes through
+    proc = subprocess.Popen(openziti_enroll("--controller", network_jwt, "--mode", "token", "--idp", idp_signer,
+                                            "--timeout", "30", "-i", str(out)),
+                            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+    try:
+        browse(idp, login_url_of(stderr_lines(proc)), idp_user)
+
+        assert proc.wait(timeout=30) == 0
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        proc.stderr.close()
+    assert len(identities_of(idp_user)) == 1
 
 
 @needs_ziti2

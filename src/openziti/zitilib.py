@@ -449,8 +449,10 @@ class EnrollMode(enum.IntEnum):
 _ZITI_TIMEOUT = -20
 _EXTERNAL_LOGIN_REQUIRED = -39
 
-# ``Ziti_enroll_continue`` takes its timeout as a C int of milliseconds, where 0 is for ever
-_MAX_WAIT_MS = 2 ** 31 - 1
+# ``Ziti_enroll_continue`` blocks in a condition variable until it times out or the login is over, and Python handles a
+# signal (Ctrl-C) only when a native call returns: so the wait is made of calls that are never longer than this.
+# That also keeps every call clear of the C int of milliseconds, where 0 is for ever and a larger value wraps negative.
+_WAIT_SLICE_MS = 250
 
 # the redirect uri of a login with an external provider is always localhost:20314 (``auth_cb_port`` in ziti-sdk-c)
 _LOGIN_PORT = 20314
@@ -574,14 +576,13 @@ def _finish_enroll_login(pending: int, on_login_url, timeout) -> str:
         id_json_len = ctypes.c_ulong()
         deadline = None if timeout is None else time.monotonic() + timeout
         while True:
-            if deadline is None:
-                wait_ms = 0  # for ever
-            else:
+            wait_ms = _WAIT_SLICE_MS
+            if deadline is not None:
                 left = deadline - time.monotonic()
                 if left <= 0:
                     raise TimeoutError(f"the login was not completed within {timeout}s")
-                # at least a millisecond, which is not "for ever"; at most what a C int holds, and then again
-                wait_ms = min(max(1, math.ceil(left * 1000)), _MAX_WAIT_MS)
+                wait_ms = min(wait_ms, max(1, math.ceil(left * 1000)))  # 0 would be for ever
+            # a timeout leaves the enrollment pending: the next call goes on waiting for the same login
             retcode = _enroll_continue(pending, wait_ms, ctypes.byref(id_json), ctypes.byref(id_json_len))
             if retcode != _ZITI_TIMEOUT:
                 break  # the enrollment is over, one way or the other
