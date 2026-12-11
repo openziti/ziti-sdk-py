@@ -17,7 +17,7 @@ from asyncio import StreamWriter, StreamReader, StreamReaderProtocol
 from socket import getaddrinfo as PyGetaddrinfo
 from socket import socket as PySocket
 from ssl import SSLContext
-from typing import Tuple, Union, Callable
+from typing import Union, Callable
 
 import select
 
@@ -65,6 +65,11 @@ class ZitiSocket(PySocket):
             super().__init__(family, type, proto, fileno)
             return
 
+        if family not in (-1, socket.AF_UNSPEC, socket.AF_INET, socket.AF_INET6):
+            # Ziti has no sockets of other families (e.g. AF_UNIX): a plain one
+            super().__init__(family, type, proto)
+            return
+
         if type == -1:
             type = socket.SOCK_STREAM
 
@@ -73,6 +78,11 @@ class ZitiSocket(PySocket):
 
         self._zitifd = zitilib.ziti_socket(type)
         super().__init__(family, type, proto, self._zitifd)
+
+    def _is_ziti(self) -> bool:
+        """whether the socket is a Ziti one: not a plain socket made for a family or an address that Ziti does not serve,
+        or around a given fd (e.g. accepted)"""
+        return getattr(self, '_zitifd', None) is not None
 
     def _do_poll(self, to: float | None, ex: Exception) -> None:
         if to == 0:
@@ -127,19 +137,22 @@ class ZitiSocket(PySocket):
                 PySocket.__init__(self, self._ziti_af, self._ziti_type, self._ziti_proto, fileno=None)
                 PySocket.connect(self, addr)
         else:
-            raise TypeError(f"unsupported address {addr}")
+            PySocket.connect(self, addr)
 
     def close(self) -> None:
-        try:
-            zitifd = getattr(self, '_zitifd')
-        except AttributeError:
-            super().close()
+        if self._is_ziti():
+            zitilib.ziti_close(self._zitifd)
         else:
-            zitilib.ziti_close(zitifd)
+            super().close()
 
     def bind(self, addr) -> None:
         self._bind_address = addr
-        h, p = addr
+        if not self._is_ziti() or not isinstance(addr, tuple):
+            PySocket.bind(self, addr)
+            return
+
+        # an IPv6 address may come with flowinfo and scope id
+        h, p = addr[0], addr[1]
         cfg = self._ziti_bindings.get((h, int(p)))
         if cfg is not None:
             ztx = context.get_context(cfg['ztx'], timeout=cfg.get('timeout', 0))
@@ -160,7 +173,9 @@ class ZitiSocket(PySocket):
         else:
             return PySocket.getpeername(self)
 
-    def getsockname(self) -> Tuple['str', int]:
+    def getsockname(self):
+        if not self._is_ziti():
+            return PySocket.getsockname(self)
         # return this for now since frameworks expect something to be returned
         return '127.0.0.1', 0
 
@@ -171,6 +186,8 @@ class ZitiSocket(PySocket):
             super().listen(__backlog)
 
     def accept(self):
+        if not self._is_ziti():
+            return super().accept()
         fd, peer = zitilib.accept(self.fileno())
         return ZitiSocket(family=self._ziti_af, type=self._ziti_type, fileno=fd), peer
 
@@ -183,7 +200,7 @@ class ZitiSocket(PySocket):
 
 def create_ziti_connection(address, timeout=None,
                            source_address=None, *, all_errors=False):
-    sock = ZitiSocket(socket.SOCK_STREAM)
+    sock = ZitiSocket(type=socket.SOCK_STREAM)
     sock.connect(address)
     return sock
 
