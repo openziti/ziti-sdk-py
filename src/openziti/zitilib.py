@@ -292,10 +292,11 @@ def check_error(code):
         err_no = last_error()
         err = _ziti_lasterr()
 
+        # with errno set, like the socket module's: callers tell EAGAIN apart by it (e.g. gunicorn's accept loop)
         if err_no in [socket.EWOULDBLOCK, socket.EAGAIN, errno.EINPROGRESS]:
-            raise BlockingIOError()
+            raise BlockingIOError(err_no, os.strerror(err_no))
         if err_no == errno.EINTR:
-            raise InterruptedError()
+            raise InterruptedError(err_no, os.strerror(err_no))
 
         if err < 0:
             msg = _ziti_errorstr(err).decode(encoding='utf-8')

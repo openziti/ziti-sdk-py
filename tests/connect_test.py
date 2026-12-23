@@ -1,10 +1,12 @@
 import logging
+import sys
 
 import pytest
 import pytest_asyncio
 from requests import request
 
 import openziti
+from .util import booted_gunicorn_workers
 
 logger = logging.getLogger()
 
@@ -57,3 +59,27 @@ def test_uvicorn(uvicorn_process, ziti_setup):
         assert resp.status_code == 200
         resp_json = resp.json()
         assert resp_json["status"] == "OK"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="gunicorn does not run on Windows")
+def test_gunicorn(gunicorn_process, ziti_setup):
+    clt_id = ziti_setup["client"]
+    intercept = ziti_setup["intercept"]
+    address = f"http://{intercept['addresses'][0]}:{intercept['portRanges'][0]['low']}"
+
+    ztx, err = openziti.load(clt_id, 5000)
+    assert err == 0, f"failed to load identity: {openziti.strerror(err)}"
+
+    pids = set()
+    with openziti.monkeypatch():
+        for _ in range(6):
+            resp = request("GET", address)
+            assert resp.status_code == 200
+            resp_json = resp.json()
+            assert resp_json["status"] == "OK"
+            pids.add(resp_json["pid"])
+
+    # the master bound the service, its forked workers accepted the clients
+    assert gunicorn_process["pid"] not in pids
+    # every worker wakes up on a client and the ones that lose the race get EAGAIN; none may die of it
+    assert booted_gunicorn_workers(gunicorn_process["log"]) == 2

@@ -27,8 +27,8 @@ from semver import Version
 
 import openziti
 from . import github_oidc
-from .util import (create_identity, create_service, enroll_identity, fetch_network_jwt, ziti_edge,
-                   ziti_executable)
+from .util import (booted_gunicorn_workers, create_identity, create_service, enroll_identity, fetch_network_jwt,
+                   ziti_edge, ziti_executable)
 
 logger = logging.getLogger(__name__)
 
@@ -179,6 +179,39 @@ def uvicorn_process(ziti_setup, tmp_path):
             p.wait(10)
         except subprocess.TimeoutExpired:
             logger.warning("uvicorn server did not terminate in time, killing")
+            p.kill()
+
+
+@pytest.fixture
+def gunicorn_process(ziti_setup, tmp_path):
+    """gunicorn with 2 sync workers serving the service; yields the master's pid and the path of its log"""
+    identity = str(ziti_setup["server"])
+    service_name = str(ziti_setup["service"])
+    env = os.environ.copy()
+    env["ZITI_LOG"] = "5"
+    # gunicorn's default control socket is in $HOME
+    env["GUNICORN_CMD_ARGS"] = "--workers 2 --no-control-socket"
+    log_path = f'{tmp_path}/gunicorn.log'
+    with open(log_path, 'wt') as log:
+        p = subprocess.Popen(
+            [sys.executable,
+             "sample/ziti-gunicorn/ziti-gunicorn.py",
+             identity, service_name],
+            stdout=log, stderr=subprocess.STDOUT, env=env,
+            text=True)
+        logger.info("started gunicorn master subprocess with PID %d", p.pid)
+        time.sleep(3)
+        deadline = time.monotonic() + 30
+        while booted_gunicorn_workers(log_path) < 2:
+            if p.poll() is not None or time.monotonic() > deadline:
+                pytest.fail(f"gunicorn workers did not start (exit code {p.poll()}), see {log_path}")
+            time.sleep(0.5)
+        yield dict(pid=p.pid, log=log_path)
+        p.terminate()
+        try:
+            p.wait(10)
+        except subprocess.TimeoutExpired:
+            logger.warning("gunicorn master did not terminate in time, killing")
             p.kill()
 
 
