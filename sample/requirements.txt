@@ -6,4 +6,5 @@ urllib3
 setuptools
 aiohttp
 uvicorn
+gunicorn; sys_platform != "win32"
 FastAPI

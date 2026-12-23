@@ -90,3 +90,9 @@ def fetch_network_jwt() -> str:
     with opener.open(f"{CTRL_URL}/network-jwts", timeout=10) as resp:
         return json.load(resp)["data"][0]["token"]
 
+
+
+def booted_gunicorn_workers(log_path):
+    """the number of workers gunicorn has started so far, from its log"""
+    with open(log_path) as log:
+        return sum(1 for line in log if "Booting worker" in line)
